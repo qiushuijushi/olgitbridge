@@ -1,20 +1,8 @@
-/*
-| Performs a login.
-|
-| ~client: axios handle with proper tough cookie jar support
-| ~olServer: overleaf server to connect to
-| ~email: email to login as
-| ~password: password to login as
-*/
-module.exports =
-	async function( client, olServer, email, password )
-{
-	const res = await client.get( olServer + '/login' );
-	const data = res.data;
-	const regexCSRF = /input name="_csrf" type="hidden" value="([^"]*)">/;
-	const csrf = data.match( regexCSRF )[ 1 ];
-	await client.post(
-		olServer + '/login',
-		{ _csrf: csrf, email: email, password: password }
-	);
+const csrf = require('./csrf');
+module.exports = async function login(client, server, email, password) {
+    const page = await client.get(server + '/login');
+    const res = await client.post(server + '/login', { _csrf: csrf(page.data), email, password });
+    if (res.data?.message || !res.data?.redir || res.data.redir.startsWith('/login')) {
+        throw Object.assign(new Error('Login rejected'), { status: 401 });
+    }
 };

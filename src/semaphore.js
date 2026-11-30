@@ -1,45 +1,27 @@
-/*
-| Creates a promised semaphore.
-|
-| Requests get a flag which has to be used on release (to catch misscalls).
-*/
-class Semaphore
-{
-	constructor( )
-	{
-		this._flag = undefined;
-		this._fifo = [ ];
-	}
-
-	/*
-	| Requests the semaphore (call with await)
-	| async blocks if taken.
-	*/
-	request( )
-	{
-		return(
-			new Promise( ( resolve, reject ) => {
-				// is the semaphore taken?
-				if( this._flag ) this._fifo.push( resolve );
-				else resolve( this._flag = Object.freeze( { } ) );
-			} )
-		);
-	}
-
-	/*
-	| Releases the semaphore (do not call with await)
-	*/
-	release( flag )
-	{
-		const fifo = this._fifo;
-		if( flag !== this._flag ) throw new Error( );
-		this._flag = undefined;
-		// the semaphore comes free?
-		if( fifo.length === 0 ) return;
-		const resolve = fifo.shift( );
-		resolve( this._flag = Object.freeze( { } ) );
-	}
-}
-
-module.exports = Semaphore;
-
+// FIFO lock with cancellable waiters. Idle keys are removed after the last release.
+module.exports = class KeyedLock {
+    constructor() { this.keys = new Map(); }
+    async run(key, signal, work) {
+        signal.throwIfAborted();
+        let queue = this.keys.get(key);
+        if (queue) {
+            await new Promise((resolve, reject) => {
+                const next = () => { signal.removeEventListener('abort', abort); resolve(); };
+                const abort = () => {
+                    queue.splice(queue.indexOf(next), 1);
+                    reject(signal.reason);
+                };
+                queue.push(next);
+                signal.addEventListener('abort', abort, { once: true });
+            });
+        } else {
+            queue = [];
+            this.keys.set(key, queue);
+        }
+        try { signal.throwIfAborted(); return await work(); }
+        finally {
+            if (queue.length) queue.shift()();
+            else this.keys.delete(key);
+        }
+    }
+};

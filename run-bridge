@@ -1,5 +1,6 @@
-while true; do
-	echo "--------- RE/START -----------" | tee -a log;
-	( authbind node src/server.js 2>&1 || true ) | tee -a log;
-	sleep 2;
-done
+#!/bin/sh
+set -eu
+umask 077
+base=$(node -p 'require("./config").baseDir')
+mkdir -p "$base"
+exec flock --nonblock --no-fork "$base/.bridge.lock" node src/server.js

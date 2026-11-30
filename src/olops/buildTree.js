@@ -1,43 +1,18 @@
-/*
-| Rebuilds a rootFolder returned by joinProject into a filename based tree
-*/
-const buildTree =
-	function( folder, branch )
-{
-	branch.type = 'folder';
-	branch.id = folder._id;
-	branch.name = folder.name;
-	const subs = branch.subs = { };
-	for( let e of folder.docs )
-	{
-		const name = e.name;
-		const doc = subs[ name ] = { };
-		doc.type = 'doc';
-		doc.id = e._id;
-		doc.name = name;
-		doc.branch = branch;
-	}
-	for( let e of folder.fileRefs )
-	{
-		const name = e.name;
-		const doc = subs[ name ] = { };
-		doc.type = 'file';
-		doc.id = e._id;
-		doc.name = name;
-		doc.branch = branch;
-	}
-	for( let e of folder.folders )
-	{
-		const subBranch = subs[ e.name ] = { };
-		buildTree( e, subBranch );
-		subBranch.branch = branch;
-	}
-};
+const { validPath } = require('../files');
 
-module.exports =
-	function( rootFolder )
-{
-	const tree = { };
-	buildTree( rootFolder, tree );
-	return tree;
+module.exports = function buildTree(root) {
+    const entries = new Map([['', { id: root._id, type: 'folder' }]]);
+    function visit(folder, parent) {
+        for (const [kind, type] of [['docs', 'doc'], ['fileRefs', 'file'], ['folders', 'folder']]) {
+            for (const item of folder[kind]) {
+                if (typeof item.name !== 'string' || item.name.includes('/')) throw new Error('Invalid name');
+                const name = validPath(parent + item.name);
+                if (entries.has(name) || !/^[0-9a-f]{24}$/.test(item._id)) throw new Error('Invalid tree');
+                entries.set(name, { type, id: item._id });
+                if (type === 'folder') visit(item, name + '/');
+            }
+        }
+    }
+    visit(root, '');
+    return entries;
 };

@@ -1,0 +1,8 @@
+.git
+data
+node_modules
+*.bak
+olgitbridge.tar.gz
+olgitbridge_server/
+olgitbridge-CODEX-HANDOFF.md
+dist/

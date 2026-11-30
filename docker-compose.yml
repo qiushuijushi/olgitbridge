@@ -1,0 +1,24 @@
+services:
+  olgitbridge:
+    image: olgitbridge:ce612-dev
+    restart: "no"
+    ports:
+      - "127.0.0.1:8392:5000"
+    environment:
+      OVERLEAF_URL: "${OVERLEAF_URL:-https://overleaf.ci-lab.net}"
+    volumes:
+      - bridge-data:/var/olgitbridge/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+volumes:
+  bridge-data: {}

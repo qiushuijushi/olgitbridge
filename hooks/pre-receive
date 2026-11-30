@@ -1,0 +1,19 @@
+#!/usr/bin/env node
+const { git, filesAt, master, zero } = require('../src/git');
+const { readLimited } = require('../src/files');
+async function validate() {
+    const input = (await readLimited(process.stdin, 4096)).toString().trim();
+    const update = /^([0-9a-f]{40}) ([0-9a-f]{40}) (refs\/heads\/master)$/.exec(input);
+    if (!update || update[3] !== master || [update[1], update[2]].includes(zero)) {
+        throw new Error('Expected one update to an existing master');
+    }
+    await git('.', ['merge-base', '--is-ancestor', update[1], update[2]]);
+    const output = await git('.', ['rev-list', '--max-count=129', update[1] + '..' + update[2]]);
+    const commits = output.toString().trim().split('\n');
+    if (commits.length > 128) throw new Error('Push exceeds commit limit');
+    for (const commit of commits) await filesAt('.', commit);
+}
+validate().catch(() => {
+    console.error('Bridge accepts ordinary files on fast-forward master only, within project limits.');
+    process.exitCode = 1;
+});
