@@ -1,6 +1,6 @@
 services:
   olgitbridge:
-    image: olgitbridge:ce612-dev
+    image: olgitbridge:ce612-rc2
     restart: "no"
     ports:
       - "127.0.0.1:8392:5000"

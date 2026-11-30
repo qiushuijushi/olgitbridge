@@ -7,18 +7,18 @@
 在 WSL 本地构建，再将测试目录只读挂入镜像。镜像提供 Node.js 22 和 Git，测试数据在容器临时目录内。运行时以 UID 1000 写入数据卷。
 
 ```sh
-docker build --platform linux/amd64 -t olgitbridge:ce612-dev .
+docker build --platform linux/amd64 -t olgitbridge:ce612-rc2 .
 docker run --rm --network none -e HOME=/tmp \
   -v "$PWD/test:/var/olgitbridge/test:ro" \
-  --entrypoint npm olgitbridge:ce612-dev test
+  --entrypoint npm olgitbridge:ce612-rc2 test
 ```
 
 服务器使用单独的部署目录和本仓库的 `docker-compose.yml`。默认将 8392 绑定到回环地址，使用项目专属的命名卷。镜像包含兼容性修改和 Git hook。原部署的 `patches/*.js` 挂载会覆盖新代码，需使用新版 Compose。旧实例及其独立数据卷可同时保留，首次验证使用新卷。Bridge 使用 `OVERLEAF_URL` 选取上游，默认值为实验室的 HTTPS 域名。
 
 ```sh
 # 在放置新版 Compose、镜像包和校验文件的服务器测试目录内执行
-sha256sum -c olgitbridge-ce612-dev.tar.gz.sha256
-docker load -i olgitbridge-ce612-dev.tar.gz
+sha256sum -c olgitbridge-ce612-rc2.tar.gz.sha256
+docker load -i olgitbridge-ce612-rc2.tar.gz
 docker-compose -p olgitbridge-ce612-test up -d
 docker-compose -p olgitbridge-ce612-test logs --tail=30
 ```
@@ -42,11 +42,13 @@ Bridge 只发布 `refs/heads/master`，接收该分支的一次普通快进更�
 
 下载的 ZIP 在内存中检查路径、条目类型、大小和 CRC，再将内容写为 Git 对象。上游时间戳不会产生提交。写入时 Git 先在专用暂存仓库接收数据。Bridge 记录旧提交和目标提交，只处理两者之间的文件变更。网页回读与目标一致后才发布 Git 引用，最后返回 Git 自己生成的 push 结果。网页编辑器可能提示文件被外部修改。
 
-CE 6.1.2 的项目 ZIP 下载带有限流。Bridge 对 HTTP 429 的只读下载遵循 `Retry-After`，缺少该头时等待 61 秒。多文件 push 可能跨多个限流窗口，写请求总时限为 15 分钟。上传或删除失败时保留事务，避免重复执行结果未知的写入。
+Bridge 在动网页内容前校验本次变更的路径。CE 6.1.2 的上传接口允许文件名最长 150 个 UTF-16 代码单元，新建目录名最长 149 个，含开头斜杠的完整路径最长 1024 个。普通重命名会先上传新文件，回读确认后再删除旧文件。文件和目录互换时需要先腾出同名路径。
+
+CE 6.1.2 的项目 ZIP 下载带有限流。Bridge 对 ZIP 下载和项目列表页的 HTTP 429遵循 `Retry-After`，缺少该头时等待 61 秒。多文件 push 可能跨多个限流窗口，写请求总时限为 15 分钟。登出复用本次登录会话的 CSRF 令牌。登录提交等其他入口返回 429 时由客户端稍后重试。首次网页写入之前的校验失败允许直接重试。写请求已发出且结果不确定时保留事务。
 
 ## 中断、冲突与恢复
 
-CE 的文件上传、删除和 Git 引用更新跨越两个系统。Bridge 在覆盖、删除前重新读取网页，并在完成后回读整个项目。网页编辑发生在最后一次检查和实际写入之间时仍可能冲突。新版本先用于隔离项目，正式开放前应单独验收同文件并发、权限中途撤回和真实多用户负载。旧部署的 pad、blue 和 hash 目录不再作为同步依据。从旧卷切换前应备份旧卷并核对尚未同步的提交。
+CE 的文件上传、删除和 Git 引用更新跨越两个系统。Bridge 在覆盖、删除前重新读取网页，并在完成后回读整个项目。CE 6.1.2 的普通上传和删除接口没有按内容版本写入的条件参数，网页修改恰好落在最后一次检查与实际写入之间时仍可能被覆盖。试部署时应协调同一文件的网页编辑与 Git push 时段，尤其是删除目录期间。旧部署的 pad、blue 和 hash 目录不再作为同步依据。从旧卷切换前应备份旧卷并核对尚未同步的提交。
 
 1. 某个项目持续返回 HTTP 409 或 503 时，先保存网页 ZIP 和本地 Git 克隆，记录项目 ID。检查数据卷下的 `transactions/<id>.pending/transaction.json`，其中 `before` 是原公开提交，`after` 是待确认提交。其他项目继续运行。429 表示上游限流。
 2. 在可信主机用只读挂载检查 `repos/<id>` 和 `transactions/<id>.pending/repo`。暂存仓库通过 Git alternates 引用了公开仓库的对象，备份时保留整个卷。也可以从暂存仓库执行 `git --git-dir=<pending>/repo bundle create /安全目录/pending.bundle refs/heads/master` 保存完整历史。确认备份可读，再比较两个提交与当前网页内容。
@@ -54,5 +56,7 @@ CE 的文件上传、删除和 Git 引用更新跨越两个系统。Bridge 在�
 4. 如果网页有必须保留的并发编辑，先保留网页 ZIP、Git bundle 和卷备份。由管理员停止该测试 Bridge，将整个 `<id>.pending` 移至卷内独立的恢复目录并保留。在确认采用网页版本作为基准后启动 Bridge，先 pull，再在独立克隆中合并待提交内容、审阅差异并正常 push。不要清空项目仓库或用旧 ZIP 整体覆盖在线项目。
 
 ## 本地回归
+
+本地 CE 的角色、并发、故障恢复和离线包检查结果见[本次验收记录](docs/ce612-acceptance.md)。
 
 `npm test` 使用临时仓库、模拟 Overleaf 操作和真实 Git CLI，覆盖授权与撤权、首次并发、分支和文件类型限制、部分上传失败、重新打开持久状态以及网页并发新增。真实 CE 联调应另建普通账号和专用空白项目。依赖可用 `npm audit --omit=dev` 检查；该审计仅覆盖 npm 顾问库记录的依赖，vendored Socket.IO 的协议兼容性通过真实 CE 联调验证。

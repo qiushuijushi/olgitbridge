@@ -3,7 +3,7 @@ const path = require('node:path');
 const { git, filesAt, head, snapshot, master, receiveOptions } = require('./git');
 const { sameFiles } = require('./files');
 const download = require('./downsync');
-const { upsync, writableTree, conflict } = require('./upsync');
+const { upsync, writableTree, validateWrites, conflict } = require('./upsync');
 
 async function exists(file) {
     try { await fs.access(file); return true; }
@@ -38,7 +38,7 @@ async function handleGit({ client, server, id, repos, state, service, advertise,
     // Authorize even on cache hits and before revealing a pending transaction.
     const web = await download(client, server, id);
     const writing = service === 'receive-pack';
-    if (writing) await writableTree(client, server, id);
+    const tree = writing ? await writableTree(client, server, id) : null;
     if (writing && !advertise) checkReceiveCommands(body);
     signal.throwIfAborted();
     const repo = path.join(repos, id);
@@ -86,12 +86,22 @@ async function handleGit({ client, server, id, repos, state, service, advertise,
         const after = await head(staged);
         if (after === before) return response; // Includes a native Git hook rejection.
         const target = await filesAt(staged, after);
+        validateWrites(web, target, tree);
         if (!sameFiles(web, await download(client, server, id))) throw conflict();
         signal.throwIfAborted();
         await fs.writeFile(path.join(temp, 'transaction.json'), JSON.stringify({ before, after }) + '\n',
             { flag: 'wx', mode: 0o600, flush: true });
         await fs.rename(temp, pending);
-        await upsync(client, server, id, path.join(pending, 'repo'), web, target);
+        let attemptedWrite = false;
+        try {
+            await upsync(client, server, id, path.join(pending, 'repo'), web, target,
+                () => { attemptedWrite = true; });
+        } catch (e) {
+            // A failed precondition before the first upstream mutation needs
+            // no manual recovery. A request with an uncertain outcome does.
+            if (!attemptedWrite) await retire(pending);
+            throw e;
+        }
         await publish(repo, pending, before, after);
         await retire(pending);
         return response;

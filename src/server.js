@@ -89,13 +89,14 @@ async function start(settings = config) {
             res.end(output);
         } catch (e) {
             const upstream = e.status || e.response?.status;
-            const status = [400, 401, 403, 404, 409, 413, 415, 429, 503].includes(upstream) ? upstream : 502;
+            const status = [400, 401, 403, 404, 409, 413, 415, 422, 429, 503].includes(upstream) ? upstream : 502;
             console.warn(count, 'Request failed', status);
             if (!res.destroyed && !res.headersSent) {
                 if (status === 401) res.setHeader('WWW-Authenticate', 'Basic realm="olgitbridge"');
                 res.setHeader('X-Request-Id', String(count));
                 res.writeHead(status, { 'Cache-Control': 'no-store' });
                 const message = status === 409 ? 'Web content differs; check the project transaction before retrying.'
+                    : status === 422 ? 'Overleaf cannot accept this write. Check file names and path lengths.'
                     : status === 503 ? 'Bridge busy or a project transaction requires recovery.'
                     : http.STATUS_CODES[status];
                 res.end(message + '\n');

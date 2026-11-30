@@ -13,6 +13,22 @@ const olops = require('../src/olops');
 const KeyedLock = require('../src/semaphore');
 const { withSignal } = require('../src/aspawn');
 const { git } = require('../src/git');
+const { validateWrites } = require('../src/upsync');
+
+test('CE write preflight distinguishes upload, folder and full path limits', () => {
+    const file = { oid: 'blob' };
+    const check = (name, tree = new Map()) =>
+        validateWrites(new Map(), new Map([[name, file]]), tree);
+    check('a'.repeat(150));
+    check('d'.repeat(149) + '/文.tex');
+    check('__proto__/constructor');
+    for (const name of ['x'.repeat(151), 'd'.repeat(150) + '/x', ' leading.tex',
+        'prototype', 'x*/f', '😀.tex', Array(9).fill('a'.repeat(125)).join('/')]) {
+        assert.throws(() => check(name), { status: 422 });
+    }
+    check('d'.repeat(150) + '/x', new Map([['d'.repeat(150), { type: 'folder' }]]));
+    assert.throws(() => check('folder', new Map([['folder', { type: 'folder' }]])), { status: 409 });
+});
 
 test('Basic password delimiters and project path policy', () => {
     const header = 'Basic ' + Buffer.from('owner:p:ass').toString('base64');
@@ -61,6 +77,32 @@ test('cancelled Git request and failed Git process settle', async () => {
     await assert.rejects(git('.', ['rev-parse', '--verify', 'refs/heads/missing-bridge-test-ref']));
 });
 
+test('session reuses its own CSRF token; stale tokens refresh once on explicit rejection', async () => {
+    const tokens = [];
+    let gets = 0;
+    const client = {
+        defaults: { headers: { common: {} } },
+        get: async () => {
+            if (++gets === 1) throw Object.assign(new Error('limited'), { response: { status: 429, headers: { 'retry-after': '0.01' } } });
+            return { data: '<meta name="ol-csrfToken" content="fresh">' };
+        },
+        post: async (url, body) => {
+            tokens.push(body._csrf);
+            if (body._csrf === 'expired') throw Object.assign(new Error(), { response: { status: 403 } });
+        },
+    };
+    await olops.getProjectPage(client, 'http://test.invalid');
+    await olops.logout(client, 'http://test.invalid');
+    assert.equal(gets, 2);
+    client.defaults.headers.common['x-csrf-token'] = 'expired';
+    await olops.logout(client, 'http://test.invalid');
+    assert.deepEqual(tokens, ['fresh', 'expired', 'fresh']);
+    assert.equal(gets, 3);
+    client.post = async () => { throw new Error('Connection lost'); };
+    await assert.rejects(olops.logout(client, 'http://test.invalid'), /Connection lost/);
+    assert.equal(gets, 3);
+});
+
 test('real smart HTTP client against a simulated CE project', async t => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-regression-'));
     const web = path.join(dir, 'web');
@@ -83,6 +125,8 @@ test('real smart HTTP client against a simulated CE project', async t => {
     let badLogout = false;
     let failName;
     let editDuringUpload = false;
+    let prewriteFailure = false;
+    let failConfirmation = false;
     const names = new Map();
     function entity(name) {
         const key = createHash('sha256').update(name).digest('hex').slice(0, 24);
@@ -112,12 +156,17 @@ test('real smart HTTP client against a simulated CE project', async t => {
         return cli(web, 'archive', '--format=zip', tree);
     });
     t.mock.method(olops, 'joinProject', async c => {
+        if (prewriteFailure) {
+            const journal = path.join(data, 'transactions', id + '.pending', 'transaction.json');
+            if (await fs.stat(journal).catch(() => null)) throw new Error('Pre-write disconnect');
+        }
         c.olPermissionsLevel = permission;
         return { rootFolder: [await folder('')] };
     });
     t.mock.method(olops, 'upload', async (c, url, project, parent, name, bytes) => {
         if (name === failName) throw new Error('Simulated CE interruption');
         await fs.writeFile(path.join(web, names.get(parent), name), bytes);
+        if (failConfirmation) badZip = true;
         if (editDuringUpload) {
             editDuringUpload = false;
             await fs.writeFile(path.join(web, 'browser.tex'), 'concurrent\n');
@@ -230,6 +279,80 @@ test('real smart HTTP client against a simulated CE project', async t => {
         await assert.rejects(fs.stat(journal), { code: 'ENOENT' });
         await cli(copy, 'remote', 'set-url', 'origin', url());
     });
+    await t.test('invalid rename leaves the old web file and branch intact', async () => {
+        const before = await remoteHead();
+        await cli(copy, 'mv', 'main.tex', 'x'.repeat(151));
+        await commit('unsupported CE rename');
+        await assert.rejects(cli(copy, 'push', 'origin', 'master'));
+        assert.equal(await fs.readFile(path.join(web, 'main.tex'), 'utf8'), 'initial\n');
+        assert.equal(await remoteHead(), before);
+        assert.equal(await rpc('upload'), 200);
+        await cli(copy, 'reset', '--hard', before.trim());
+    });
+    await t.test('journal storage failure and pre-write disconnect leave the project usable', async t => {
+        const before = await remoteHead();
+        const journal = path.join(data, 'transactions', id + '.pending');
+        const destination = path.join(web, 'storage.tex');
+        await fs.writeFile(path.join(copy, 'storage.tex'), 'storage');
+        await commit('storage failure fixture');
+        const write = fs.writeFile;
+        const injected = t.mock.method(fs, 'writeFile', async (filename, ...args) => {
+            if (path.basename(filename) === 'transaction.json') {
+                throw Object.assign(new Error('No space'), { code: 'ENOSPC' });
+            }
+            return write(filename, ...args);
+        });
+        await assert.rejects(cli(copy, 'push', 'origin', 'master'));
+        injected.mock.restore();
+        prewriteFailure = true;
+        try { await assert.rejects(cli(copy, 'push', 'origin', 'master')); }
+        finally { prewriteFailure = false; }
+        assert.equal(await remoteHead(), before);
+        await assert.rejects(fs.stat(journal), { code: 'ENOENT' });
+        await assert.rejects(fs.stat(destination), { code: 'ENOENT' });
+        await cli(copy, 'push', 'origin', 'master');
+        assert.equal(await fs.readFile(destination, 'utf8'), 'storage');
+    });
+    await t.test('confirmation outage after final upload preserves and then publishes the exact commit', async () => {
+        const before = await remoteHead();
+        await fs.writeFile(path.join(copy, 'confirmation.tex'), 'confirmed');
+        await commit('confirmation outage');
+        failConfirmation = true;
+        try { await assert.rejects(cli(copy, 'push', 'origin', 'master')); }
+        finally { failConfirmation = false; badZip = false; }
+        assert.equal(await remoteHead(), before);
+        assert.equal(await fs.readFile(path.join(web, 'confirmation.tex'), 'utf8'), 'confirmed');
+        await cli(copy, 'push', 'origin', 'master');
+        assert.equal(await remoteHead(), (await cli(copy, 'rev-parse', 'HEAD')).toString());
+    });
+    await t.test('ordinary rename retains source when replacement upload fails', async () => {
+        const before = await remoteHead();
+        await cli(copy, 'mv', 'main.tex', 'renamed.tex');
+        await commit('rename');
+        failName = 'renamed.tex';
+        try { await assert.rejects(cli(copy, 'push', 'origin', 'master')); }
+        finally { failName = undefined; }
+        assert.equal(await remoteHead(), before);
+        assert.equal(await fs.readFile(path.join(web, 'main.tex'), 'utf8'), 'initial\n');
+        await assert.rejects(fs.stat(path.join(web, 'renamed.tex')), { code: 'ENOENT' });
+        await fs.rename(path.join(web, 'main.tex'), path.join(web, 'renamed.tex'));
+        await cli(copy, 'push', 'origin', 'master');
+    });
+    await t.test('file-to-folder and folder-to-file changes free the destination first', async () => {
+        const file = path.join(copy, 'renamed.tex');
+        await fs.unlink(file);
+        await fs.mkdir(file);
+        await fs.writeFile(path.join(file, 'child.tex'), 'child');
+        await commit('file to folder');
+        await cli(copy, 'push', 'origin', 'master');
+        assert.equal(await fs.readFile(path.join(web, 'renamed.tex/child.tex'), 'utf8'), 'child');
+        await fs.unlink(path.join(file, 'child.tex'));
+        await fs.rmdir(file);
+        await fs.writeFile(file, 'flat');
+        await commit('folder to file');
+        await cli(copy, 'push', 'origin', 'master');
+        assert.equal(await fs.readFile(path.join(web, 'renamed.tex'), 'utf8'), 'flat');
+    });
     await t.test('concurrent web creation survives a multi-file push', async () => {
         const published = await remoteHead();
         await fs.writeFile(path.join(copy, 'one.tex'), 'one');
@@ -244,4 +367,16 @@ test('real smart HTTP client against a simulated CE project', async t => {
 
 test('invalid archive is rejected before publication', async () => {
     await assert.rejects(readZip(Buffer.from('incomplete')));
+});
+
+test('ZIP import rejects a non-regular entry in a normal Git archive', async t => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-zip-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const command = async (...args) => (await run('git', args, { cwd: dir, encoding: 'buffer' })).stdout;
+    await command('init', '-b', 'master');
+    await fs.writeFile(path.join(dir, 'paper.tex'), 'paper');
+    await fs.symlink('paper.tex', path.join(dir, 'shortcut'));
+    await command('add', '-A');
+    const tree = (await command('write-tree')).toString().trim();
+    await assert.rejects(readZip(await command('archive', '--format=zip', tree)), /Unsupported/);
 });
