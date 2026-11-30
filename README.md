@@ -1,5 +1,7 @@
 # olgitbridge
 
+项目克隆方法和使用注意见[《用 Git 克隆 Overleaf 项目》](docs/user-guide.md)。
+
 olgitbridge 为 Overleaf Community Edition 6.1.2 提供 Git smart HTTP 服务。用户用自己的 Overleaf 邮箱和密码执行 `git clone`、`git pull` 和 `git push`。Bridge 通过 Overleaf 的 Web API 和 Socket.IO 同步文件。项目基于 [chazeon/olgitbridge](https://github.com/chazeon/olgitbridge)，使用 [AGPL-3.0-only](LICENSE) 许可。
 
 ## 正式部署
