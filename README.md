@@ -1,62 +1,212 @@
 # olgitbridge
 
-这个 fork 为 Overleaf Community Edition 6.1.2 提供标准 Git smart HTTP 服务。Bridge 使用访问者自己的 Overleaf 账号登录，通过 Web API 和 Socket.IO 同步项目。Git 客户端只需项目 ID、邮箱和密码。源自 [chazeon/olgitbridge](https://github.com/chazeon/olgitbridge)，保留上游 AGPL-3.0-only 许可。
+olgitbridge 为 Overleaf Community Edition 6.1.2 提供 Git smart HTTP 服务。用户用自己的 Overleaf 邮箱和密码执行 `git clone`、`git pull` 和 `git push`。Bridge 通过 Overleaf 的 Web API 和 Socket.IO 同步文件。项目基于 [chazeon/olgitbridge](https://github.com/chazeon/olgitbridge)，使用 [AGPL-3.0-only](LICENSE) 许可。
 
-## 隔离部署与使用
+## 正式部署
 
-在 WSL 本地构建，再将测试目录只读挂入镜像。镜像提供 Node.js 22 和 Git，测试数据在容器临时目录内。运行时以 UID 1000 写入数据卷。
+本版镜像为 `olgitbridge:ce612-0e623f3`（Linux amd64）。它使用已验收的镜像内容，镜像 ID 为 `sha256:e3ce52e056be140d44ea258dda466d3141866aa77c5270ac69c22939c164a8be`。下表是本文命令使用的布局。
 
-```sh
-docker build --platform linux/amd64 -t olgitbridge:ce612-rc2 .
+| 用途 | 位置 |
+|---|---|
+| 用户访问的 Git 地址 | `https://overleaf.ci-lab.net/olgit/<项目ID>` |
+| Bridge 访问的 Overleaf 地址 | `https://overleaf.ci-lab.net`，可通过 `OVERLEAF_URL` 配置 |
+| 宿主机监听 | `127.0.0.1:8392`，容器内监听 `5000` |
+| 版本文件 | `/data/web/olgitbridge/releases/ce612-0e623f3/` |
+| 持久化仓库与事务 | `/data/web/olgitbridge/state/`，容器内为 `/var/olgitbridge/data` |
+| Compose 项目名 | `olgitbridge-prod` |
+
+### 1. 准备离线部署包
+
+本地已生成的部署包位于 `dist/ce612-0e623f3/`。其中的镜像包、`docker-compose.yml` 和 `SHA256SUMS` 需一起传输。已生成镜像包的 SHA-256 为 `a28ba04bf2501a901e5693e85ff0d38539056c1360286328e0ad1017190f3c38`。有此目录时直接执行本节的上传命令。仅从 Git 克隆源码时，可在有网络、装有 Docker 的 WSL 中从仓库根目录执行以下构建命令。
+
+```bash
+set -euo pipefail
+release=ce612-0e623f3
+image="olgitbridge:$release"
+out="dist/$release"
+mkdir -p "$out"
+git archive 0e623f3 | docker build --platform linux/amd64 -t "$image" -
 docker run --rm --network none -e HOME=/tmp \
-  -v "$PWD/test:/var/olgitbridge/test:ro" \
-  --entrypoint npm olgitbridge:ce612-rc2 test
+  -v "$PWD/test:/var/olgitbridge/test:ro" --entrypoint npm "$image" test
+docker save "$image" | gzip -1 > "$out/olgitbridge-$release.tar.gz.partial"
+mv "$out/olgitbridge-$release.tar.gz.partial" "$out/olgitbridge-$release.tar.gz"
+cp docker-compose.yml "$out/"
+(cd "$out" && sha256sum "olgitbridge-$release.tar.gz" docker-compose.yml > SHA256SUMS)
+docker image inspect --format '{{.Id}}' "$image"
 ```
 
-服务器使用单独的部署目录和本仓库的 `docker-compose.yml`。默认将 8392 绑定到回环地址，使用项目专属的命名卷。镜像包含兼容性修改和 Git hook。原部署的 `patches/*.js` 挂载会覆盖新代码，需使用新版 Compose。旧实例及其独立数据卷可同时保留，首次验证使用新卷。Bridge 使用 `OVERLEAF_URL` 选取上游，默认值为实验室的 HTTPS 域名。
+自行构建时记下最后输出的镜像 ID，供服务器导入后核对。重新构建可能产生不同的 ID。上传示例中的 `SSH_TARGET` 换成实际的 SSH 用户和服务器地址。
 
-```sh
-# 在放置新版 Compose、镜像包和校验文件的服务器测试目录内执行
-sha256sum -c olgitbridge-ce612-rc2.tar.gz.sha256
-docker load -i olgitbridge-ce612-rc2.tar.gz
-docker-compose -p olgitbridge-ce612-test up -d
-docker-compose -p olgitbridge-ce612-test logs --tail=30
+```bash
+cd dist/ce612-0e623f3
+sha256sum -c SHA256SUMS
+SSH_TARGET='用户名@服务器地址'
+ssh "$SSH_TARGET" 'mkdir -p ~/olgitbridge-upload/ce612-0e623f3'
+scp SHA256SUMS docker-compose.yml olgitbridge-ce612-0e623f3.tar.gz \
+  "${SSH_TARGET}:olgitbridge-upload/ce612-0e623f3/"
 ```
 
-可在服务器本机使用下列命令，远程使用时可通过 SSH 转发回环端口。把 `PROJECT_ID` 替换为测试项目的 24 位小写十六进制 ID，按 Git 提示输入凭据。
+### 2. 在服务器安装并导入镜像
 
-```sh
-git clone http://127.0.0.1:8392/PROJECT_ID paper
+先以接收文件的 SSH 用户执行下列命令。实验室服务器使用独立的 `docker-compose` 命令。
+
+```bash
+cd ~/olgitbridge-upload/ce612-0e623f3
+sha256sum -c SHA256SUMS
+dest=/data/web/olgitbridge/releases/ce612-0e623f3
+sudo install -d -m 0750 "$dest"
+sudo install -m 0640 SHA256SUMS docker-compose.yml olgitbridge-ce612-0e623f3.tar.gz "$dest/"
+```
+
+以下服务器管理命令在同一个 root Bash 会话中执行。
+
+```bash
+sudo -i
+set -euo pipefail
+umask 077
+root=/data/web/olgitbridge
+release="$root/releases/ce612-0e623f3"
+state="$root/state"
+cd "$release"
+sha256sum -c SHA256SUMS
+docker load -i olgitbridge-ce612-0e623f3.tar.gz
+docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Id}}' olgitbridge:ce612-0e623f3
+docker-compose version
+```
+
+核对平台为 `linux/amd64`，镜像 ID 与本地一致。首次安装时创建状态目录；后续升级沿用同一目录。本文使用普通 rootful Docker，Bridge 进程在容器内以 UID/GID `1000:1000` 写入状态。
+
+```bash
+if [ ! -e "$state" ]; then install -d -m 0700 -o 1000 -g 1000 "$state"; fi
+docker run --rm --network none --read-only --entrypoint sh \
+  -v "$state:/var/olgitbridge/data" olgitbridge:ce612-0e623f3 \
+  -ec 'test -r /var/olgitbridge/data && test -w /var/olgitbridge/data'
+```
+
+### 3. 从旧 Bridge 切换
+
+全新安装可直接进入第 4 步。若服务器仍运行旧容器 `olgitbridge`（原端口 8391），先通知用户暂停 Git 写入，等正在进行的 push 结束，并核对最后一次 push 的文件已出现在网页。下面的命令针对旧目录含 `docker-compose.yml`、`config.js`、`patches/` 和 `data/` 的部署。先核对实际数据挂载。
+
+```bash
+docker inspect olgitbridge --format '{{range .Mounts}}{{println .Source "->" .Destination}}{{end}}'
+docker stop olgitbridge
+install -d -m 0700 "$root/backups"
+backup="$root/backups/legacy-$(date +%Y%m%d-%H%M%S).tar.gz"
+tar -C "$root" -czf "$backup" docker-compose.yml config.js patches data
+gzip -t "$backup"
+```
+
+需要让原有克隆继续 pull/push 时，在新服务第一次访问项目**之前**导入旧裸仓库的 `master` 历史。以下命令适用于旧数据挂在 `$root/data` 且新 `state/repos` 尚未创建的情况。它从原仓库独立复制可达对象，并逐个比较提交 ID。原部署里的空占位仓库会跳过。若已有正式状态或仍有待恢复事务，请使用下文的整目录备份与恢复流程。
+
+```bash
+(
+  set -e
+  test -d "$root/data/repos"
+  test ! -e "$state/repos"
+  incoming=$(mktemp -d "$state/.import-XXXXXX")
+  for src in "$root"/data/repos/*; do
+    [ -d "$src" ] || continue
+    id=${src##*/}
+    [[ $id =~ ^[0-9a-f]{24}$ ]] || { echo "无法识别的仓库目录 $id" >&2; exit 1; }
+    test "$(git --git-dir="$src" rev-parse --is-bare-repository)" = true
+    refs=$(git --git-dir="$src" for-each-ref --format='%(refname)')
+    if [ -z "$refs" ]; then continue; fi
+    old=$(git --git-dir="$src" rev-parse --verify refs/heads/master)
+    git clone --bare --no-local --single-branch --no-tags --branch master "$src" "$incoming/$id"
+    test "$(git --git-dir="$incoming/$id" rev-parse refs/heads/master)" = "$old"
+    git --git-dir="$incoming/$id" fsck --connectivity-only
+  done
+  chown -R 1000:1000 "$incoming"
+  mv -T "$incoming" "$state/repos"
+)
+```
+
+旧版本的工作副本及其他引用保存在旧目录和备份中。新镜像已包含适配代码和 hook，使用部署包内的 Compose 即可。
+
+### 4. 启动服务
+
+```bash
+cd "$release"
+docker-compose -p olgitbridge-prod config --quiet
+docker-compose -p olgitbridge-prod up -d --no-build --pull never
+docker-compose -p olgitbridge-prod ps
+docker-compose -p olgitbridge-prod logs --tail=30
+curl -sS -D - -o /dev/null \
+  'http://127.0.0.1:8392/000000000000000000000000/info/refs?service=git-upload-pack'
+```
+
+未带凭据的探测应返回 **401** 和 `WWW-Authenticate: Basic realm="olgitbridge"`。它验证 Bridge 已就绪；第 5 步的已认证 Git 请求再验证 Overleaf 登录和项目访问。Compose 已配置 `restart: unless-stopped`、只读根文件系统、日志轮转以及 16 分钟的优雅停止时间。容器应能解析上游域名并信任其 HTTPS 证书。
+
+### 5. 接入 HTTPS 并核验
+
+以下配置使用现有 Overleaf 域名和证书，假定 Nginx 能通过宿主机回环地址访问 Bridge。在该域名现有的 HTTPS `server` 块内添加独立路径，先核对 `/olgit/` 未被其他应用使用。若 TLS 代理在容器或另一台主机上，`127.0.0.1` 指向代理自身，需要按实际拓扑连接 Bridge 的私有入口。
+
+```nginx
+location ^~ /olgit/ {
+    proxy_pass http://127.0.0.1:8392/;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header Authorization $http_authorization;
+    proxy_set_header Connection "";
+    client_max_body_size 128m;
+    proxy_request_buffering off;
+    proxy_buffering off;
+    proxy_read_timeout 960s;
+    proxy_send_timeout 960s;
+}
+```
+
+`proxy_pass` 末尾的斜杠会去掉对外的 `/olgit/` 前缀。仅将 HTTPS 入口提供给用户，防火墙应限制外部直接访问 8392，尤其是使用 Docker 20.10 的主机。有关路径替换和宿主机端口发布行为，可查阅 [Nginx 代理模块](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_pass)和 [Docker 端口发布说明](https://docs.docker.com/engine/network/port-publishing/)。
+
+在运行 Nginx 的主机上检查并加载配置，然后从客户端用**自己有权限的项目**核验。把 `PROJECT_ID` 换成 Overleaf 网页地址中的 24 位小写十六进制 ID，按 Git 提示输入邮箱和密码。
+
+```bash
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+```bash
+git ls-remote https://overleaf.ci-lab.net/olgit/PROJECT_ID refs/heads/master
+git clone https://overleaf.ci-lab.net/olgit/PROJECT_ID paper
 cd paper
 git pull --ff-only
+# 完成正常编辑并提交后
 git push origin master
 ```
 
-WSL 中本轮的测试容器加入了本地 `overleaf_default` 网络，`OVERLEAF_URL=http://sharelatex`。容器内的 `localhost` 指向 Bridge 自身。普通部署通过 HTTPS 访问实验室域名，无需加入 Overleaf 网络。单机手工启动使用 `./run-bridge`，它会锁住数据目录，防止两个 Bridge 进程同时写入。自定义目录可设 `BRIDGE_DATA_DIR`。测试结束时使用 `docker-compose -p olgitbridge-ce612-test stop`。旧实例继续使用原 Compose、镜像和卷。回滚前先导出需要保留的测试提交，保留新版卷以便核对。
+已有克隆可用 `git remote set-url origin https://overleaf.ci-lab.net/olgit/PROJECT_ID` 切换入口。迁移项目时先比较远端 `master`、本地历史和网页内容，再恢复团队写入。
 
-## 同步与权限
+## 同步规则
 
-每次 Git 请求都用该账号下载当前项目 ZIP 来验证读取权限。每次写请求再检查实时项目返回的权限，只允许 `owner` 和 `readAndWrite`。有读取权限的账号可以读取该 Bridge 仓库的历史，包括历史中已删除的文件。缓存、事务和备份按项目数据保管。
+- 读取权限每次请求都向 Overleaf 核验。Owner 和 Editor 可以 push，Viewer 和 Reviewer 可以读取。能读取仓库的用户也能读取已提交的历史，包括后来删除的文件。
+- 每次 push 只接受 `master` 的一次快进更新。支持普通文件、二进制文件和多层目录。其他引用、标签、强推、子模块和符号链接会被拒绝。单次最多引入 128 个提交，项目最多 4096 个 ZIP 条目，单文件 32 MiB，总展开内容和单次 Git RPC 均以 128 MiB 为上限。
+- Bridge 回读网页、确认目标内容后才发布 Git 提交。CE 6.1.2 的普通上传和删除接口没有版本条件。如果网页编辑恰好落在最后一次检查与实际写入之间，仍可能被覆盖。团队应错开同一文件的网页编辑与 Git 推送，删除目录前尤其需要协调。
+- 过期的 push 应先 fetch/pull 并在本地合并。HTTP 429 表示上游限流，待窗口结束后重试。多文件操作可能跨多个限流窗口，写请求总时限为 15 分钟。
 
-Bridge 只发布 `refs/heads/master`，接收该分支的一次普通快进更新。每次 push 新引入的所有提交都经过 hook。支持普通文件、二进制文件和多层目录，拒绝其他分支、标签、非快进更新、删除引用、子模块和符号链接。每次最多新增 128 个提交；每个项目最多 4096 个 ZIP 条目，单文件 32 MiB，展开总量和单次 Git RPC 上限均为 128 MiB。可执行位保存在 Git 历史中。Git 无法表示单独的空文件夹。
+## 备份、升级与回滚
 
-下载的 ZIP 在内存中检查路径、条目类型、大小和 CRC，再将内容写为 Git 对象。上游时间戳不会产生提交。写入时 Git 先在专用暂存仓库接收数据。Bridge 记录旧提交和目标提交，只处理两者之间的文件变更。网页回读与目标一致后才发布 Git 引用，最后返回 Git 自己生成的 push 结果。网页编辑器可能提示文件被外部修改。
+维护前暂停新 push 并等待进行中的写入完成。使用当前发行目录的 Compose 停止 Bridge，再备份**整个状态目录**。备份包含项目内容、Git 历史和未完成事务，应限制访问。Overleaf 本身使用其原有备份流程。
 
-Bridge 在动网页内容前校验本次变更的路径。CE 6.1.2 的上传接口允许文件名最长 150 个 UTF-16 代码单元，新建目录名最长 149 个，含开头斜杠的完整路径最长 1024 个。普通重命名会先上传新文件，回读确认后再删除旧文件。文件和目录互换时需要先腾出同名路径。
+```bash
+cd /data/web/olgitbridge/releases/ce612-0e623f3
+docker-compose -p olgitbridge-prod stop
+umask 077
+install -d -m 0700 /data/web/olgitbridge/backups
+backup="/data/web/olgitbridge/backups/state-$(date +%Y%m%d-%H%M%S).tar.gz"
+tar -C /data/web/olgitbridge -czf "$backup" state
+gzip -t "$backup"
+# 仅做例行备份时重新启动当前版本
+docker-compose -p olgitbridge-prod start
+```
 
-CE 6.1.2 的项目 ZIP 下载带有限流。Bridge 对 ZIP 下载和项目列表页的 HTTP 429遵循 `Retry-After`，缺少该头时等待 61 秒。多文件 push 可能跨多个限流窗口，写请求总时限为 15 分钟。登出复用本次登录会话的 CSRF 令牌。登录提交等其他入口返回 429 时由客户端稍后重试。首次网页写入之前的校验失败允许直接重试。写请求已发出且结果不确定时保留事务。
+升级时，保留原发行目录和镜像，在新发行目录校验、导入镜像，并沿用 `olgitbridge-prod` 及同一状态目录启动。切换后尚未接受新写入时，可停止新版、切回原发行目录和兼容状态重启。如果要返回 8391 上的旧容器，停止新版后执行 `docker start olgitbridge`，恢复切换前的反代配置，再用已有克隆执行 `git ls-remote origin refs/heads/master` 核对提交。已有新写入时，先保存当前状态，并核对网页、Git 提交及未完成事务后再决定恢复哪一版。
 
-## 中断、冲突与恢复
+需要恢复正式版的整目录备份时，先停止 Bridge。以 root 将已核对的 `state-*.tar.gz` 解包到同一文件系统的空目录，保留其中的 `state/`、原所有者和权限。把当前的 `/data/web/olgitbridge/state` 改名留存，再将解包所得的 `state/` 移到这个路径。用生成该备份时的镜像和 Compose 启动，核对已有克隆的提交及网页内容后再开放写入。恢复 Bridge 备份只影响本机状态，网页上的数据由 Overleaf 保存。
 
-CE 的文件上传、删除和 Git 引用更新跨越两个系统。Bridge 在覆盖、删除前重新读取网页，并在完成后回读整个项目。CE 6.1.2 的普通上传和删除接口没有按内容版本写入的条件参数，网页修改恰好落在最后一次检查与实际写入之间时仍可能被覆盖。试部署时应协调同一文件的网页编辑与 Git push 时段，尤其是删除目录期间。旧部署的 pad、blue 和 hash 目录不再作为同步依据。从旧卷切换前应备份旧卷并核对尚未同步的提交。
+### 项目返回 409 或持续返回 503
 
-1. 某个项目持续返回 HTTP 409 或 503 时，先保存网页 ZIP 和本地 Git 克隆，记录项目 ID。检查数据卷下的 `transactions/<id>.pending/transaction.json`，其中 `before` 是原公开提交，`after` 是待确认提交。其他项目继续运行。429 表示上游限流。
-2. 在可信主机用只读挂载检查 `repos/<id>` 和 `transactions/<id>.pending/repo`。暂存仓库通过 Git alternates 引用了公开仓库的对象，备份时保留整个卷。也可以从暂存仓库执行 `git --git-dir=<pending>/repo bundle create /安全目录/pending.bundle refs/heads/master` 保存完整历史。确认备份可读，再比较两个提交与当前网页内容。
-3. 如果确认要完成原 push，使用有写权限的账号在网页中将内容核对到 `after` 对应的版本。再次执行正常的 `git push origin master` 会触发权限和内容复核，吻合后发布并清理事务。网页已经写完、Bridge 在确认或发布阶段重启的情况也使用这条路径。
-4. 如果网页有必须保留的并发编辑，先保留网页 ZIP、Git bundle 和卷备份。由管理员停止该测试 Bridge，将整个 `<id>.pending` 移至卷内独立的恢复目录并保留。在确认采用网页版本作为基准后启动 Bridge，先 pull，再在独立克隆中合并待提交内容、审阅差异并正常 push。不要清空项目仓库或用旧 ZIP 整体覆盖在线项目。
+1. 保存该项目的网页 ZIP 和本地克隆。在状态目录中检查 `transactions/<id>.pending/transaction.json`。`before` 为原公开提交，`after` 为待确认提交。单个项目的部分写入不会阻塞其他项目。
+2. 暂存仓库通过 Git alternates 引用公开仓库的对象。离线检查备份时，将完整状态仍挂在容器的 `/var/olgitbridge/data`，用只读挂载比较 `before`、`after` 和当前网页。需要独立保存待提交历史时，从暂存仓库执行 `git bundle create`，将 bundle 写到单独的备份位置。
+3. 若要完成原 push，由有权限的用户将网页内容核对到 `after`，然后再次执行 `git push origin master`。Bridge 确认内容吻合后会发布原目标提交并清理事务。
+4. 若网页上有需要保留的并发修改，先备份整个卷和 bundle。管理员停止 Bridge，将该项目的 `.pending` 目录移至状态目录内单独的恢复位置并保留。确认采用网页内容作为基准后再启动，在独立克隆中合并待提交变更并正常推送。
 
-## 本地回归
-
-本地 CE 的角色、并发、故障恢复和离线包检查结果见[本次验收记录](docs/ce612-acceptance.md)。
-
-`npm test` 使用临时仓库、模拟 Overleaf 操作和真实 Git CLI，覆盖授权与撤权、首次并发、分支和文件类型限制、部分上传失败、重新打开持久状态以及网页并发新增。真实 CE 联调应另建普通账号和专用空白项目。依赖可用 `npm audit --omit=dev` 检查；该审计仅覆盖 npm 顾问库记录的依赖，vendored Socket.IO 的协议兼容性通过真实 CE 联调验证。
+本版已验证角色权限、并发推送、重启、断线、撤权和事务恢复。详见[本地验收记录](docs/ce612-acceptance.md)。
