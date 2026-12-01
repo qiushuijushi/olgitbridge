@@ -2,7 +2,25 @@ const crypto = require('node:crypto');
 const { crc32 } = require('node:zlib');
 const { promisify } = require('node:util');
 const yauzl = require('yauzl');
-const limits = Object.freeze({ entries: 4096, file: 32 << 20, total: 128 << 20, rpc: 128 << 20 });
+const { constants: bufferConstants } = require('node:buffer');
+const MiB = 1024 * 1024;
+function configuredSize(name, defaultMiB) {
+    const size = Number(process.env[name] ?? defaultMiB);
+    if (!Number.isSafeInteger(size) || size < 1 || (size + 64) * MiB > bufferConstants.MAX_LENGTH) {
+        throw new Error(name + ' must be a positive whole number of MiB within the buffer limit');
+    }
+    return size * MiB;
+}
+const file = configuredSize('BRIDGE_MAX_FILE_MIB', 128);
+const total = configuredSize('BRIDGE_MAX_PROJECT_MIB', 1024);
+if (file > total) throw new Error('BRIDGE_MAX_FILE_MIB exceeds BRIDGE_MAX_PROJECT_MIB');
+const limits = Object.freeze({
+    entries: 4096, file, total,
+    // Allow a full-size file plus pack overhead without buffering a whole project on input.
+    rpc: Math.max(128 * MiB, file + 32 * MiB),
+    // Stored ZIPs and incompressible Git packs can exceed their files' aggregate size.
+    download: total + 64 * MiB,
+});
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 function validPath(name) {
@@ -58,7 +76,9 @@ async function readZip(buffer) {
             }
             if (dir) { directories.add(name); continue; }
             total += entry.uncompressedSize;
-            if (total > limits.total || entry.uncompressedSize > limits.file) throw new Error('ZIP too large');
+            if (total > limits.total || entry.uncompressedSize > limits.file) {
+                throw Object.assign(new Error('ZIP exceeds project or file size limit'), { status: 413 });
+            }
             const stream = await promisify(zip.openReadStream.bind(zip))(entry);
             const data = await readLimited(stream, entry.uncompressedSize);
             if (data.length !== entry.uncompressedSize || crc32(data) !== entry.crc32) {

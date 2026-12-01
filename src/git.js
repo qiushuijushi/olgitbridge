@@ -22,7 +22,7 @@ async function filesAt(dir, commit) {
         const size = Number(match[3]);
         total += size;
         if (files.size >= limits.entries || size > limits.file || total > limits.total) {
-            throw new Error('Project exceeds size limit');
+            throw Object.assign(new Error('Project exceeds size limit'), { status: 413 });
         }
         files.set(name, { mode: match[1], oid: match[2] });
     }

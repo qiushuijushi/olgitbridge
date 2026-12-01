@@ -3,6 +3,7 @@ const http = require('node:http');
 const https = require('node:https');
 const path = require('node:path');
 const { promisify } = require('node:util');
+const { finished } = require('node:stream/promises');
 const { gunzip } = require('node:zlib');
 const config = require('../config');
 const olops = require('./olops');
@@ -35,17 +36,17 @@ async function start(settings = config) {
     async function serve(req, res) {
         const count = ++sequence;
         const abort = new AbortController();
-        // A receive can span multiple CE ZIP rate-limit windows. Reads and
-        // stalled incoming request bodies still have a shorter deadline.
-        const receiving = req.method === 'POST' && req.url.endsWith('/git-receive-pack');
-        const timer = setTimeout(() => abort.abort(), receiving ? 15 * 60000 : 180000);
+        // A large clone or a write spanning CE rate-limit windows may take several minutes.
+        // The HTTP listener also enforces a separate timeout for incoming request bodies.
+        const timer = setTimeout(() => abort.abort(), 15 * 60000);
         const onClose = () => { if (!res.writableEnded) abort.abort(); };
         res.once('close', onClose);
-        const onAbort = () => { if (!res.writableEnded) res.destroy(); };
+        const onAbort = () => { if (!res.writableFinished) res.destroy(); };
         abort.signal.addEventListener('abort', onAbort, { once: true });
         active++;
         try {
-            if (active > 8) throw Object.assign(new Error('Busy'), { status: 503 });
+            // Requests buffer a project snapshot. Include clients still draining a large pack.
+            if (active > 2) throw Object.assign(new Error('Busy'), { status: 503 });
             const advertise = req.method === 'GET';
             const match = advertise
                 ? /^\/([a-f0-9]{24})(?:\.git)?\/info\/refs\?service=git-(upload-pack|receive-pack)$/.exec(req.url)
@@ -87,6 +88,7 @@ async function start(settings = config) {
             res.setHeader('Cache-Control', 'no-store');
             res.setHeader('Content-Type', 'application/x-git-' + service + (advertise ? '-advertisement' : '-result'));
             res.end(output);
+            await finished(res, { cleanup: true });
         } catch (e) {
             const upstream = e.status || e.response?.status;
             const status = [400, 401, 403, 404, 409, 413, 415, 422, 429, 503].includes(upstream) ? upstream : 502;
