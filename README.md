@@ -8,6 +8,8 @@ olgitbridge 为 Overleaf Community Edition 6.1.2 提供 Git smart HTTP 服务。
 
 已上线的 8392 端口实例请按[升级与磁盘检查步骤](docs/large-project-upgrade.md)操作。全新安装按下文执行。
 
+需要将大文件从 Git 推回网页时，参照[CE 6.1.2 的 128 MiB 上传配置](deploy/ce612-upload/README.md)调整 Overleaf 上传接口。
+
 本版镜像为 `olgitbridge:ce612-f412764`（Linux amd64）。默认支持单文件 128 MiB、项目展开后 1 GiB，镜像 ID 为 `sha256:71ecb7cc9938a1c22f6a9e7dadf743eeab1a5775b62c79cebb345a0b82a8a65e`。下表是本文命令使用的布局。
 
 | 用途 | 位置 |
