@@ -6,46 +6,49 @@ olgitbridge 为 Overleaf Community Edition 6.1.2 提供 Git smart HTTP 服务。
 
 ## 正式部署
 
-本版镜像为 `olgitbridge:ce612-0e623f3`（Linux amd64）。它使用已验收的镜像内容，镜像 ID 为 `sha256:e3ce52e056be140d44ea258dda466d3141866aa77c5270ac69c22939c164a8be`。下表是本文命令使用的布局。
+已上线的 8392 端口实例请按[升级与磁盘检查步骤](docs/large-project-upgrade.md)操作。全新安装按下文执行。
+
+本版镜像为 `olgitbridge:ce612-f412764`（Linux amd64）。默认支持单文件 128 MiB、项目展开后 1 GiB，镜像 ID 为 `sha256:71ecb7cc9938a1c22f6a9e7dadf743eeab1a5775b62c79cebb345a0b82a8a65e`。下表是本文命令使用的布局。
 
 | 用途 | 位置 |
 |---|---|
 | 用户访问的 Git 地址 | `https://overleaf.ci-lab.net/olgit/<项目ID>` |
 | Bridge 访问的 Overleaf 地址 | `https://overleaf.ci-lab.net`，可通过 `OVERLEAF_URL` 配置 |
 | 宿主机监听 | `127.0.0.1:8392`，容器内监听 `5000` |
-| 版本文件 | `/data/web/olgitbridge/releases/ce612-0e623f3/` |
+| 版本文件 | `/data/web/olgitbridge/releases/ce612-f412764/` |
 | 持久化仓库与事务 | `/data/web/olgitbridge/state/`，容器内为 `/var/olgitbridge/data` |
 | Compose 项目名 | `olgitbridge-prod` |
 
 ### 1. 准备离线部署包
 
-本地已生成的部署包位于 `dist/ce612-0e623f3/`。其中的镜像包、`docker-compose.yml` 和 `SHA256SUMS` 需一起传输。已生成镜像包的 SHA-256 为 `a28ba04bf2501a901e5693e85ff0d38539056c1360286328e0ad1017190f3c38`。有此目录时直接执行本节的上传命令。仅从 Git 克隆源码时，可在有网络、装有 Docker 的 WSL 中从仓库根目录执行以下构建命令。
+本地已生成的部署包位于 `dist/ce612-f412764/`。请一起传输镜像包、`docker-compose.yml`、离线升级说明 `UPGRADE.md` 和 `SHA256SUMS`。已生成镜像包的 SHA-256 为 `fa6dfde700e33bfa29a803ac067869cb62d150e3699629129c70e73433397c2c`。有此目录时直接执行本节的上传命令。仅从 Git 克隆源码时，可在有网络、装有 Docker 的 WSL 中从仓库根目录执行以下构建命令。
 
 ```bash
 set -euo pipefail
-release=ce612-0e623f3
+release=ce612-f412764
 image="olgitbridge:$release"
 out="dist/$release"
 mkdir -p "$out"
-git archive 0e623f3 | docker build --platform linux/amd64 -t "$image" -
+git archive f412764 | docker build --platform linux/amd64 -t "$image" -
 docker run --rm --network none -e HOME=/tmp \
   -v "$PWD/test:/var/olgitbridge/test:ro" --entrypoint npm "$image" test
 docker save "$image" | gzip -1 > "$out/olgitbridge-$release.tar.gz.partial"
 mv "$out/olgitbridge-$release.tar.gz.partial" "$out/olgitbridge-$release.tar.gz"
 cp docker-compose.yml "$out/"
-(cd "$out" && sha256sum "olgitbridge-$release.tar.gz" docker-compose.yml > SHA256SUMS)
+cp docs/large-project-upgrade.md "$out/UPGRADE.md"
+(cd "$out" && sha256sum "olgitbridge-$release.tar.gz" docker-compose.yml UPGRADE.md > SHA256SUMS)
 docker image inspect --format '{{.Id}}' "$image"
 ```
 
 自行构建时记下最后输出的镜像 ID，供服务器导入后核对。重新构建可能产生不同的 ID。上传示例中的 `SSH_TARGET` 换成实际的 SSH 用户和服务器地址。
 
 ```bash
-cd dist/ce612-0e623f3
+cd dist/ce612-f412764
 sha256sum -c SHA256SUMS
 SSH_TARGET='用户名@服务器地址'
-ssh "$SSH_TARGET" 'mkdir -p ~/olgitbridge-upload/ce612-0e623f3'
-scp SHA256SUMS docker-compose.yml olgitbridge-ce612-0e623f3.tar.gz \
-  "${SSH_TARGET}:olgitbridge-upload/ce612-0e623f3/"
+ssh "$SSH_TARGET" 'mkdir -p ~/olgitbridge-upload/ce612-f412764'
+scp SHA256SUMS docker-compose.yml UPGRADE.md olgitbridge-ce612-f412764.tar.gz \
+  "${SSH_TARGET}:olgitbridge-upload/ce612-f412764/"
 ```
 
 ### 2. 在服务器安装并导入镜像
@@ -53,11 +56,11 @@ scp SHA256SUMS docker-compose.yml olgitbridge-ce612-0e623f3.tar.gz \
 先以接收文件的 SSH 用户执行下列命令。实验室服务器使用独立的 `docker-compose` 命令。
 
 ```bash
-cd ~/olgitbridge-upload/ce612-0e623f3
+cd ~/olgitbridge-upload/ce612-f412764
 sha256sum -c SHA256SUMS
-dest=/data/web/olgitbridge/releases/ce612-0e623f3
+dest=/data/web/olgitbridge/releases/ce612-f412764
 sudo install -d -m 0750 "$dest"
-sudo install -m 0640 SHA256SUMS docker-compose.yml olgitbridge-ce612-0e623f3.tar.gz "$dest/"
+sudo install -m 0640 SHA256SUMS docker-compose.yml UPGRADE.md olgitbridge-ce612-f412764.tar.gz "$dest/"
 ```
 
 以下服务器管理命令在同一个 root Bash 会话中执行。
@@ -67,12 +70,12 @@ sudo -i
 set -euo pipefail
 umask 077
 root=/data/web/olgitbridge
-release="$root/releases/ce612-0e623f3"
+release="$root/releases/ce612-f412764"
 state="$root/state"
 cd "$release"
 sha256sum -c SHA256SUMS
-docker load -i olgitbridge-ce612-0e623f3.tar.gz
-docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Id}}' olgitbridge:ce612-0e623f3
+docker load -i olgitbridge-ce612-f412764.tar.gz
+docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Id}}' olgitbridge:ce612-f412764
 docker-compose version
 ```
 
@@ -81,7 +84,7 @@ docker-compose version
 ```bash
 if [ ! -e "$state" ]; then install -d -m 0700 -o 1000 -g 1000 "$state"; fi
 docker run --rm --network none --read-only --entrypoint sh \
-  -v "$state:/var/olgitbridge/data" olgitbridge:ce612-0e623f3 \
+  -v "$state:/var/olgitbridge/data" olgitbridge:ce612-f412764 \
   -ec 'test -r /var/olgitbridge/data && test -w /var/olgitbridge/data'
 ```
 
@@ -150,7 +153,7 @@ location ^~ /olgit/ {
     proxy_set_header Host $host;
     proxy_set_header Authorization $http_authorization;
     proxy_set_header Connection "";
-    client_max_body_size 128m;
+    client_max_body_size 160m;
     proxy_request_buffering off;
     proxy_buffering off;
     proxy_read_timeout 960s;
@@ -180,16 +183,16 @@ git push origin master
 ## 同步规则
 
 - 读取权限每次请求都向 Overleaf 核验。Owner 和 Editor 可以 push，Viewer 和 Reviewer 可以读取。能读取仓库的用户也能读取已提交的历史，包括后来删除的文件。
-- 每次 push 只接受 `master` 的一次快进更新。支持普通文件、二进制文件和多层目录。其他引用、标签、强推、子模块和符号链接会被拒绝。单次最多引入 128 个提交，项目最多 4096 个 ZIP 条目，单文件 32 MiB，总展开内容和单次 Git RPC 均以 128 MiB 为上限。
+- 每次 push 只接受 `master` 的一次快进更新。支持普通文件、二进制文件和多层目录。其他引用、标签、强推、子模块和符号链接会被拒绝。单次最多引入 128 个提交，项目最多 4096 个 ZIP 条目，默认单文件上限 128 MiB、项目展开总量 1024 MiB。默认单次 Git 请求上限 160 MiB，ZIP 下载和 Git 克隆响应上限 1088 MiB。完整 Git 历史也占用传输额度。
 - Bridge 回读网页、确认目标内容后才发布 Git 提交。CE 6.1.2 的普通上传和删除接口没有版本条件。如果网页编辑恰好落在最后一次检查与实际写入之间，仍可能被覆盖。团队应错开同一文件的网页编辑与 Git 推送，删除目录前尤其需要协调。
-- 过期的 push 应先 fetch/pull 并在本地合并。HTTP 429 表示上游限流，待窗口结束后重试。多文件操作可能跨多个限流窗口，写请求总时限为 15 分钟。
+- 过期的 push 应先 fetch/pull 并在本地合并。HTTP 429 表示上游限流，待窗口结束后重试。多文件操作可能跨多个限流窗口，每个 Git 请求总时限为 15 分钟。同时最多处理两个请求，额外请求会返回 503。
 
 ## 备份、升级与回滚
 
 维护前暂停新 push 并等待进行中的写入完成。使用当前发行目录的 Compose 停止 Bridge，再备份**整个状态目录**。备份包含项目内容、Git 历史和未完成事务，应限制访问。Overleaf 本身使用其原有备份流程。
 
 ```bash
-cd /data/web/olgitbridge/releases/ce612-0e623f3
+cd /data/web/olgitbridge/releases/ce612-f412764
 docker-compose -p olgitbridge-prod stop
 umask 077
 install -d -m 0700 /data/web/olgitbridge/backups
