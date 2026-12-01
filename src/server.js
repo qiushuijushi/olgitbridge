@@ -54,15 +54,8 @@ async function start(settings = config) {
             if (!match) throw Object.assign(new Error('Invalid Git route'), { status: 400 });
             const [, id, service] = match;
             const [email, password] = credentials(req.headers.authorization);
-            let body;
-            if (!advertise) {
-                if (req.headers['content-type'] !== 'application/x-git-' + service + '-request') {
-                    throw Object.assign(new Error('Invalid content type'), { status: 415 });
-                }
-                body = await readLimited(req, limits.rpc);
-                const encoding = req.headers['content-encoding'];
-                if (encoding === 'gzip') body = await promisify(gunzip)(body, { maxOutputLength: limits.rpc });
-                else if (encoding && encoding !== 'identity') throw Object.assign(new Error('Invalid encoding'), { status: 415 });
+            if (!advertise && req.headers['content-type'] !== 'application/x-git-' + service + '-request') {
+                throw Object.assign(new Error('Invalid content type'), { status: 415 });
             }
             const signal = abort.signal;
             const output = await users.run(email.toLowerCase(), signal, async () => {
@@ -74,6 +67,15 @@ async function start(settings = config) {
                     await olops.login(client, settings.olServer, email, password);
                     loggedIn = true;
                     await olops.getProjectPage(client, settings.olServer);
+                    let body;
+                    if (!advertise) {
+                        const encoding = req.headers['content-encoding'];
+                        if (encoding && !['gzip', 'identity'].includes(encoding)) {
+                            throw Object.assign(new Error('Invalid encoding'), { status: 415 });
+                        }
+                        body = await readLimited(req, limits.rpc);
+                        if (encoding === 'gzip') body = await promisify(gunzip)(body, { maxOutputLength: limits.rpc });
+                    }
                     return await projects.run(id, signal, () => withSignal(signal, () => handleGit({
                         client, server: settings.olServer, id, repos, state, service, advertise, body, signal,
                     })));
@@ -112,7 +114,7 @@ async function start(settings = config) {
     const listener = settings.ssl.enable ? https.createServer({
         key: await fs.readFile(settings.ssl.key), cert: await fs.readFile(settings.ssl.cert),
     }, serve) : http.createServer(serve);
-    listener.requestTimeout = 180000;
+    listener.requestTimeout = 15 * 60000;
     await new Promise((resolve, reject) => listener.once('error', reject).listen(settings.port, resolve));
     if (settings.forward.enable) {
         const redirect = http.createServer((req, res) => {

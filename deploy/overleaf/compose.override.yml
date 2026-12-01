@@ -1,0 +1,8 @@
+services:
+  sharelatex:
+    environment:
+      OVERLEAF_CONFIG: /etc/overleaf/settings-upload.js
+      MAX_FILE_UPLOAD_SIZE: "67108864"
+    volumes:
+      - /data/web/olgitbridge/deploy/overleaf/settings-upload.js:/etc/overleaf/settings-upload.js:ro
+      - /data/web/olgitbridge/deploy/overleaf/upload-size.conf:/etc/nginx/vhost-extras/overleaf/upload-size.conf:ro

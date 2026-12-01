@@ -1,14 +1,14 @@
 services:
   olgitbridge:
-    image: olgitbridge:ce612-f412764
+    image: olgitbridge:production
     restart: unless-stopped
     stop_grace_period: 16m
     ports:
       - "127.0.0.1:8392:5000"
     environment:
       OVERLEAF_URL: "${OVERLEAF_URL:-https://overleaf.ci-lab.net}"
-      BRIDGE_MAX_FILE_MIB: "${BRIDGE_MAX_FILE_MIB:-128}"
-      BRIDGE_MAX_PROJECT_MIB: "${BRIDGE_MAX_PROJECT_MIB:-1024}"
+      BRIDGE_MAX_FILE_MIB: "64"
+      BRIDGE_MAX_PROJECT_MIB: "256"
     volumes:
       - ${BRIDGE_STATE_DIR:-/data/web/olgitbridge/state}:/var/olgitbridge/data
     read_only: true

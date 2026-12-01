@@ -74,7 +74,7 @@ async function handleGit({ client, server, id, repos, state, service, advertise,
         const line = '# service=git-' + service + '\n';
         return Buffer.concat([Buffer.from((4 + line.length).toString(16).padStart(4, '0') + line + '0000'), refs]);
     }
-    if (!writing) return git(repo, [...args, '.'], body, { max: limits.download, timeout: 10 * 60000 });
+    if (!writing) return git(repo, [...args, '.'], body, { timeout: 10 * 60000 });
 
     // Git produces report-status/sideband itself. Hold its entire response
     // until the web writes are confirmed and the public ref is published.

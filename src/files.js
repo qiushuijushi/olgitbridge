@@ -11,15 +11,13 @@ function configuredSize(name, defaultMiB) {
     }
     return size * MiB;
 }
-const file = configuredSize('BRIDGE_MAX_FILE_MIB', 128);
-const total = configuredSize('BRIDGE_MAX_PROJECT_MIB', 1024);
+const file = configuredSize('BRIDGE_MAX_FILE_MIB', 64);
+const total = configuredSize('BRIDGE_MAX_PROJECT_MIB', 256);
 if (file > total) throw new Error('BRIDGE_MAX_FILE_MIB exceeds BRIDGE_MAX_PROJECT_MIB');
 const limits = Object.freeze({
     entries: 4096, file, total,
-    // Allow a full-size file plus pack overhead without buffering a whole project on input.
-    rpc: Math.max(128 * MiB, file + 32 * MiB),
-    // Stored ZIPs and incompressible Git packs can exceed their files' aggregate size.
-    download: total + 64 * MiB,
+    // A single push, clone, or ZIP can contain the whole project plus protocol overhead.
+    rpc: total + 64 * MiB,
 });
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
