@@ -57,14 +57,20 @@ docker exec -w /overleaf/services/web sharelatex node -p "require('@overleaf/set
 
 ```bash
 # 仅适用于 Toolkit 尚无 override 的首次接入
-ln -s /data/web/olgitbridge/deploy/overleaf/compose.override.yml config/docker-compose.override.yml
+sudo ln -s /data/web/olgitbridge/deploy/overleaf/compose.override.yml config/docker-compose.override.yml
 ```
 
-在 Toolkit 根目录执行下列命令。普通 Compose 使用原部署命令加上上述 override。网页会短暂断开，MongoDB 和 Redis 可以继续运行。
+安装器会将配置目录设为 root 所有、权限 0750。普通账号可能看得到上面的软链接，却读不到目标；Toolkit 会跳过它，即使 `config --quiet` 成功也可能用回原配置。使用标准 rootful Docker 并采用软链接时，以同一身份（下面用 sudo）检查和更新，后续重建也使用相同方式。普通 Compose 使用原项目名、原部署命令和全部配置文件，额外加载上述 override。
 
 ```bash
-bin/docker-compose config --quiet
-bin/docker-compose up -d --no-deps --no-build --pull never --force-recreate sharelatex
+sudo bin/docker-compose ps -q sharelatex
+sudo bin/docker-compose config | grep -E 'OVERLEAF_CONFIG:|MAX_FILE_UPLOAD_SIZE:|settings-upload\.js|upload-size\.conf'
+```
+
+确认第一条对应当前 `docker inspect -f '{{.Id}}' sharelatex` 的容器，第二条中有 `/etc/overleaf/settings-upload.js`、`67108864` 和两个只读挂载的目标路径。若缺项，先检查 Toolkit 根目录和 `config/docker-compose.override.yml`。已有自定义 override 时，保留原内容并合并包中对应的设置。确认后在维护窗口执行以下命令，网页会短暂断开，MongoDB 和 Redis 可以继续运行。
+
+```bash
+sudo bin/docker-compose up -d --no-deps --no-build --pull never --force-recreate sharelatex
 ```
 
 配置同时覆盖网页应用、CE 内部 Nginx 和 **history-v1**。网页的 multipart 解析器在“等于限值”时触发拒绝，故应用设为 **67108865**；历史服务 `MAX_FILE_UPLOAD_SIZE` 设为 **67108864**；CE 内部 Nginx 对单文件表单请求放行 **80m**。
